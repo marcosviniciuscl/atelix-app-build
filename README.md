@@ -44,6 +44,15 @@ commite a keystore.
   com `google:null`, então o botão não aparece).
 - `GOOGLE_SERVICES_JSON`: só é necessário se o `google-services.json` sair do repositório privado.
 
+## Problemas comuns
+
+- Se o job falhar sem nenhuma etapa com `The job was not started because your account is
+  locked due to a billing issue`, regularize a cobrança em
+  <https://github.com/settings/billing>. O repositório público tem Actions grátis, mas a
+  execução fica bloqueada enquanto a conta estiver travada.
+- Enquanto o Actions não voltar, o build local no repositório privado continua funcionando:
+  `npm run release:android` (ou `npm run build:android` para só gerar o APK).
+
 ## Segurança
 
 - O código-fonte não é publicado, mas o APK é baixável e pode ser descompilado.
