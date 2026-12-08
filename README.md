@@ -21,7 +21,7 @@ arquivo em **Releases** deste repositório.
 - **Segredo obrigatório** `APP_DEPLOY_KEY`: deploy key **somente leitura** do repositório privado.
 - **Variáveis**:
   - `API_URL`: `https://api-atelix.appeasy.duckdns.org/api/v1`
-  - `SITE_URL`: `https://api-atelix.appeasy.duckdns.org`
+  - `SITE_URL`: `https://atelix.appeasy.duckdns.org`
   - `TENANT_SLUG`: `atelie133`
   - `EAS_PROJECT_ID`: `80497c8c-8289-4453-9119-b9e5cd0fdc60`
 
