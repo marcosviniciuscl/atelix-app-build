@@ -1,0 +1,171 @@
+# Build público do APK do Atelix. O código do app fica no repositório privado
+# marcosviniciuscl/atelix-app; este workflow o baixa em tempo de execução com
+# uma deploy key só de leitura (segredo APP_DEPLOY_KEY).
+name: APK Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch ou tag do app privado
+        required: false
+        default: main
+      demo:
+        description: Gerar APK com dados simulados, sem API
+        type: boolean
+        default: false
+      api_url:
+        description: URL da API (vazio usa a variável API_URL)
+        required: false
+        default: ''
+      tenant_slug:
+        description: Slug do ateliê antes do login (vazio usa TENANT_SLUG)
+        required: false
+        default: ''
+
+concurrency:
+  group: android-release
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      EXPO_PUBLIC_API_URL: ${{ inputs.demo && 'http://localhost:3000/api/v1' || inputs.api_url || vars.API_URL || 'https://api-atelix.appeasy.duckdns.org/api/v1' }}
+      EXPO_PUBLIC_USE_MOCKS: ${{ inputs.demo }}
+      EXPO_PUBLIC_SITE_URL: ${{ vars.SITE_URL }}
+      EXPO_PUBLIC_TENANT_SLUG: ${{ inputs.tenant_slug || vars.TENANT_SLUG || 'atelie133' }}
+      EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID: ${{ vars.GOOGLE_ANDROID_CLIENT_ID }}
+      EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}
+      EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
+      NODE_OPTIONS: --max-old-space-size=6144
+
+    steps:
+      - name: Baixar app privado
+        uses: actions/checkout@v4
+        with:
+          repository: marcosviniciuscl/atelix-app
+          ref: ${{ inputs.ref || 'main' }}
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          persist-credentials: false
+          path: app
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Instalar dependências
+        working-directory: app
+        run: npm ci
+
+      # O google-services.json já está no repositório privado. Se um dia sair,
+      # dá para colocar o conteúdo no segredo GOOGLE_SERVICES_JSON.
+      - name: Firebase (push)
+        working-directory: app
+        env:
+          GOOGLE_SERVICES: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES" ]; then
+            printf '%s' "$GOOGLE_SERVICES" > google-services.json
+            echo "google-services.json veio do segredo"
+          fi
+
+      - name: Gerar projeto Android
+        working-directory: app
+        run: npx expo prebuild --platform android --no-install
+
+      # Opcional. Sem a chave fixa, o APK é assinado com a chave de teste:
+      # instala normalmente, mas para atualizar por cima é preciso a mesma chave.
+      - name: Chave de assinatura
+        working-directory: app
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "Sem chave fixa: usando a chave de teste"
+            exit 0
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > android/app/release.keystore
+          cat >> android/app/build.gradle <<'GRADLE'
+          android.signingConfigs.create("fixed") {
+              storeFile file("release.keystore")
+              storePassword System.getenv("KEYSTORE_PASSWORD")
+              keyAlias System.getenv("KEY_ALIAS")
+              keyPassword System.getenv("KEY_PASSWORD")
+          }
+          android.buildTypes.release.signingConfig android.signingConfigs.fixed
+          GRADLE
+
+      - name: Compilar APK
+        working-directory: app/android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+
+      - name: Preparar APK
+        id: meta
+        working-directory: app
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          COMMIT=$(git rev-parse --short HEAD)
+          STAMP=$(date -u +%Y%m%d-%H%M)
+          MODE=$([ "$EXPO_PUBLIC_USE_MOCKS" = "true" ] && echo demo || echo api)
+          APK="atelix-${MODE}-${VERSION}-${STAMP}.apk"
+          mv android/app/build/outputs/apk/release/app-release.apk "$APK"
+          {
+            echo "version=$VERSION"
+            echo "commit=$COMMIT"
+            echo "stamp=$STAMP"
+            echo "apk=$APK"
+            echo "tag=android-v${VERSION}-${STAMP}"
+            echo "title=Android ${VERSION} (${STAMP})"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publicar release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APK: ${{ steps.meta.outputs.apk }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TITLE: ${{ steps.meta.outputs.title }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          REF: ${{ inputs.ref || 'main' }}
+          MODE: ${{ inputs.demo && 'demonstração' || 'API' }}
+        run: |
+          NOTES=$(mktemp)
+          cat > "$NOTES" <<EOF
+          APK Android do Atelix.
+
+          - Modo: **$MODE**
+          - Versão: $VERSION
+          - Commit do app: \`$COMMIT\` (ref \`$REF\`)
+          - API: \`$EXPO_PUBLIC_API_URL\`
+
+          Para instalar: baixe o .apk no celular e abra. Se o Android pedir, permita instalar apps desta fonte.
+          EOF
+          gh release create "$TAG" "app/$APK" --title "$TITLE" --notes-file "$NOTES"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.apk }}
+          path: app/${{ steps.meta.outputs.apk }}
+          retention-days: 30
